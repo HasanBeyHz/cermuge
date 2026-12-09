@@ -182,6 +182,45 @@ function stepProj(room, dt) {
   }
 }
 
+// ---------- BOT (1-20 seviye) ----------
+// k: 0 (Sv.1) .. 1 (Sv.20). Seviye arttıkça: daha hızlı tepki, daha çok blok, daha isabetli saldırı, daha az hata.
+function botThink(room, p, o, dt) {
+  const B = p.bot, k = B.k, R = Math.random;
+  if (room.phase !== 'fight' || room.winner >= 0) { p.in = { mx: 0, up: false, dn: false }; return; }
+  B.tt -= dt; if (B.tt > 0) return;
+  B.tt = B.think * (0.7 + R() * 0.6);
+  const dx = o.x - p.x, d = Math.abs(dx), dir = dx >= 0 ? 1 : -1, g = grounded(p);
+  const oAtk = ['punch', 'kick', 'akick', 'dash', 'upper'].includes(o.st) && o.at < .22;
+  const A = ATK[o.st];
+  const oVuln = o.st === 'hurt' || o.st === 'launch' || (A && o.at > A.a1) || o.st === 'ulti2';
+  let mx = 0, up = false, dn = false, act = null;
+  const w = room.proj;
+  if (w && w.own === o.idx && !w.eng && Math.sign(p.x - w.x) === w.f && Math.abs(p.x - w.x) < 150 && R() < .1 + .85 * k) {
+    up = g; mx = 0;                                                          // dalgadan zıplayarak kaç
+  } else if (p.meter >= ULTI_HITS && R() < .3 + .6 * k && (p.ch === 1 ? (d > 60 && o.y > FLOOR - 40) : (o.inv <= 0 && o.st !== 'down'))) {
+    act = 'ulti';
+  } else if (oAtk && d < 95 && g && R() < .03 + .85 * k) {
+    dn = true;                                                               // blok
+  } else if (o.y < FLOOR - 50 && d < 70 && p.cdU <= 0 && R() < .6 * k) {
+    act = 'upper';                                                           // havadakine aparkat
+  } else if (d < 58) {
+    if (R() < .25 + .7 * k || (oVuln && R() < k)) {
+      act = (oVuln && p.cdU <= 0 && R() < .35 * k) ? 'upper' : (R() < .55 ? 'punch' : 'kick');
+    } else if (R() < .5 * (1 - k)) mx = -dir;
+    else if (R() < .12) { up = g; mx = -dir; }
+  } else if (d < 210 && p.cdD <= 0 && R() < .12 + .4 * k) {
+    act = 'dash';
+  } else {
+    mx = dir;
+    if (g && d > 60 && d < 115 && R() < .22 * k) up = true;                  // üstüne zıplayıp gir
+    else if (g && d > 130 && R() < .04) up = true;
+  }
+  if (!g && d < 85 && o.y >= p.y && R() < .3 + .6 * k) act = 'kick';        // havadan dalış tekmesi
+  if (R() < .35 * (1 - k)) { act = null; dn = false; mx = R() < .5 ? -1 : 1; } // düşük seviyede hatalar
+  p.in = { mx, up, dn };
+  if (act) { p.q = act; p.qT = .25; }
+}
+
 // ---------- GÜNCELLEME ----------
 function update(room, p, o, dt) {
   const fight = room.phase === 'fight' && room.winner < 0;
@@ -282,6 +321,7 @@ function step(room, dt, now, tick) {
   if (room.hs > 0) { room.hs -= dt; return; }                 // vuruş donması: simülasyon kısa süre durur
   if (room.slow > 0) { room.slow -= dt; dt *= .3; }
   if (room.phase === 'count') { room.cd -= dt; if (room.cd <= 0) { room.cd = 0; room.phase = 'fight'; room.ev.push({ k: 'go' }); } }
+  for (const p of room.players) if (p.bot) botThink(room, p, room.players[1 - p.idx], dt);
   const [a, b] = room.players;
   if (tick & 1) { update(room, a, b, dt); update(room, b, a, dt); } else { update(room, b, a, dt); update(room, a, b, dt); }
   stepProj(room, dt);
@@ -339,10 +379,21 @@ function handle(ws, m) {
       if (room) joinRoom(room, ws, m); else { mkRoom(ws, m, true); send(ws, { t: 'queued' }); }
       break;
     }
+    case 'bot': {
+      leave(ws);
+      const r = mkRoom(ws, m, false); r.bot = true;
+      const lv = Math.max(1, Math.min(20, Math.round(+m.lv) || 1)), k = (lv - 1) / 19;
+      const fake = { readyState: 0, send() {}, room: null };   // botun gerçek bağlantısı yok
+      const bp = mkPlayer(fake, { name: 'BOT Sv.' + lv, ch: m.bch === 1 ? 1 : 0 }, 1);
+      bp.bot = { lv, k, think: .6 - .52 * k, tt: 0 };          // düşünme aralığı: 0.60 sn → 0.08 sn
+      r.players.push(bp);
+      startMatch(r); sendStart(r);
+      break;
+    }
     case 'join': {
       const code = String(m.code || '').toUpperCase().trim();
       const room = rooms.get(code);
-      if (!room || room.quick) return send(ws, { t: 'err', msg: 'Oda bulunamadı. Kodu kontrol et.' });
+      if (!room || room.quick || room.bot) return send(ws, { t: 'err', msg: 'Oda bulunamadı. Kodu kontrol et.' });
       if (room.players[0].ws === ws) return;
       if (room.players.length > 1 || room.phase !== 'wait') return send(ws, { t: 'err', msg: 'Bu oda dolu.' });
       leave(ws); joinRoom(room, ws, m);
@@ -361,6 +412,7 @@ function handle(ws, m) {
     case 'rematch': {
       const r = ws.room; if (!r || r.phase !== 'over') return;
       r.rematch[ws.idx] = true;
+      if (r.bot) r.rematch[1] = true;                         // bot rövanşı her zaman kabul eder
       r.players.forEach(p => send(p.ws, { t: 'rm', v: r.rematch }));
       if (r.rematch[0] && r.rematch[1]) { startMatch(r); sendStart(r); }
       break;

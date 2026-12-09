@@ -22,6 +22,8 @@ html,body{margin:0;height:100%;overflow:hidden;background:#000;touch-action:none
 .btn:active{transform:translate(3px,3px);box-shadow:1px 1px 0 #000}
 .btn.alt{background:#4cc9f0}
 .btn.qk{background:#7bd389}
+.btn.bt{background:#c77dff}
+input[type=range]{width:280px;height:34px;padding:0;border:none;box-shadow:none;background:transparent;accent-color:#ffd23f;touch-action:none}
 .btn:disabled{background:#888}
 .chr{font:bold 15px "Courier New",monospace;padding:8px 12px;background:#2b2d42;color:#fff;border:3px solid #000;box-shadow:3px 3px 0 #000;touch-action:manipulation}
 .chr.sel{background:#ffd23f;color:#000}
@@ -63,11 +65,23 @@ input{font:bold 17px "Courier New",monospace;padding:8px;width:180px;text-align:
   <div id="chrDesc" class="note"></div>
   <div class="row">
     <button class="btn qk" id="bQuick">⚡ Hızlı Maç</button>
+    <button class="btn bt" id="bBot">🤖 Botla Oyna</button>
     <button class="btn" id="bCreate">Oda Aç</button>
     <input id="joinCode" maxlength="4" placeholder="KOD" autocomplete="off" autocapitalize="characters">
     <button class="btn alt" id="bJoin">Odaya Katıl</button>
   </div>
   <div id="status" class="note"></div>
+</div>
+
+<div id="botset" class="scr hide">
+  <div class="ttl2">🤖 BOTLA OYNA</div>
+  <div class="row"><span class="sub">Botun karakteri:</span>
+    <button class="chr bchr" data-c="0">🧑🏻 KARTAL</button>
+    <button class="chr bchr" data-c="1">🧑🏿 PARS</button>
+  </div>
+  <div class="sub">Zorluk: <span id="lvNum">5</span> / 20 · <span id="lvTxt">Kolay</span></div>
+  <div class="row"><span class="sub">1</span><input type="range" id="lv" min="1" max="20" step="1" value="5"><span class="sub">20</span></div>
+  <div class="row"><button class="btn" id="bBotGo">Başla</button><button class="btn alt" id="bBotBack">Geri</button></div>
 </div>
 
 <div id="wait" class="scr hide">
@@ -444,13 +458,21 @@ function onEv(e){
 function snapX(i){const L=snaps[snaps.length-1];return L?L.p[i].x:400;}
 
 /* =================== EKRANLAR =================== */
-function show(n){cur=n;for(const id of ['menu','wait','over','msg'])$(id).classList.toggle('hide',id!==n);}
+function show(n){cur=n;for(const id of ['menu','botset','wait','over','msg'])$(id).classList.toggle('hide',id!==n);}
 function setStatus(s){$('status').textContent=s;}
 function showMsg(t,b,fn){$('msgT').textContent=t;$('msgB').textContent=b;$('msgB').onclick=fn;show('msg');}
 function showWait(quick,code){$('wSub').classList.toggle('hide',quick);$('code').classList.toggle('hide',quick);$('bShare').classList.toggle('hide',quick);
   if(!quick)$('code').textContent=code;$('wNote').textContent=quick?'Rakip aranıyor...':'Kodu arkadaşına gönder. Rakip bekleniyor...';show('wait');}
-function selectChar(c){selChar=c;try{localStorage.setItem('cm_char',String(c));}catch(e){}document.querySelectorAll('.chr').forEach(b=>b.classList.toggle('sel',+b.dataset.c===c));$('chrDesc').textContent=CHAR_DESC[c];}
-document.querySelectorAll('.chr').forEach(b=>b.onclick=()=>{initAudio();selectChar(+b.dataset.c);});selectChar(selChar);
+function selectChar(c){selChar=c;try{localStorage.setItem('cm_char',String(c));}catch(e){}document.querySelectorAll('.chr:not(.bchr)').forEach(b=>b.classList.toggle('sel',+b.dataset.c===c));$('chrDesc').textContent=CHAR_DESC[c];}
+document.querySelectorAll('.chr:not(.bchr)').forEach(b=>b.onclick=()=>{initAudio();selectChar(+b.dataset.c);});selectChar(selChar);
+// bot ayarları
+let botChar=1,botLv=5;try{botChar=localStorage.getItem('cm_bch')==='0'?0:1;botLv=clamp(parseInt(localStorage.getItem('cm_blv'))||5,1,20);}catch(e){}
+function lvLabel(v){return v<=5?'Kolay':v<=10?'Orta':v<=15?'Zor':v<=19?'Çok Zor':'USTA';}
+function selectBotChar(c){botChar=c;document.querySelectorAll('.bchr').forEach(b=>b.classList.toggle('sel',+b.dataset.c===c));try{localStorage.setItem('cm_bch',String(c));}catch(e){}}
+function setLv(v){botLv=clamp(v|0,1,20);$('lv').value=botLv;$('lvNum').textContent=botLv;$('lvTxt').textContent=lvLabel(botLv);try{localStorage.setItem('cm_blv',String(botLv));}catch(e){}}
+document.querySelectorAll('.bchr').forEach(b=>b.onclick=()=>{initAudio();selectBotChar(+b.dataset.c);});
+$('lv').addEventListener('input',e=>setLv(+e.target.value));
+selectBotChar(botChar);setLv(botLv);
 function startGame(){inGame=true;snaps=[];pred.init=false;overInfo=null;lastCd=-1;vsT=-1;lAct=null;camKO=null;hpLag[0]=hpLag[1]=100;comboFx[0]=comboFx[1]=null;
   parts.length=texts.length=rings.length=ghosts.length=0;ultiFx=null;cut=null;big=null;
   show('none');$('ctl').classList.remove('hide');$('bRe').disabled=false;$('bRe').textContent='Tekrar Oyna';$('rmNote').textContent='';
@@ -467,6 +489,9 @@ function goFull(){try{const d=document.documentElement;if(!document.fullscreenEl
 function blurAll(){if(document.activeElement&&document.activeElement.blur)document.activeElement.blur();}
 function ready(){if(!ws||ws.readyState!==1){setStatus('Sunucuya bağlanılıyor, birkaç saniye sonra tekrar dene...');return false;}return true;}
 $('bQuick').onclick=()=>{initAudio();blurAll();goFull();if(ready())send({t:'quick',name:getName(),ch:selChar});};
+$('bBot').onclick=()=>{initAudio();blurAll();show('botset');};
+$('bBotBack').onclick=()=>show('menu');
+$('bBotGo').onclick=()=>{initAudio();goFull();if(ready())send({t:'bot',name:getName(),ch:selChar,bch:botChar,lv:botLv});else show('menu');};
 $('bCreate').onclick=()=>{initAudio();blurAll();goFull();if(ready())send({t:'create',name:getName(),ch:selChar});};
 $('bJoin').onclick=()=>{initAudio();blurAll();const c=$('joinCode').value.trim().toUpperCase();if(c.length!==4)return setStatus('4 haneli oda kodunu yaz');goFull();
   if(ready()){send({t:'join',code:c,name:getName(),ch:selChar});setStatus('Bağlanılıyor...');}};
