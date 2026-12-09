@@ -16,7 +16,8 @@ const server = http.createServer((req, res) => {
 const wss = new WebSocketServer({ server, maxPayload: 4096 });
 
 // ---------- OYUN SABİTLERİ ----------
-const FLOOR = 372, LEFT = 30, RIGHT = 770, GRAV = 1500, SPEED = 190, JUMPV = 600, MAXHP = 100, ULTI_HITS = 10, GUARD = 50;
+// LEFT/RIGHT: dövüş alanı sınırı (oyuncular kenardaki tuşların altına girmesin)
+const FLOOR = 372, LEFT = 150, RIGHT = 610, GRAV = 1500, SPEED = 190, JUMPV = 600, MAXHP = 100, ULTI_HITS = 10, GUARD = 50;
 const ATK = {
   punch: { dur: .28, a0: .06, a1: .16, range: 52, dmg: 5,  kb: 150, stun: .30 },
   kick:  { dur: .42, a0: .13, a1: .25, range: 64, dmg: 8,  kb: 230, stun: .38 },
@@ -42,7 +43,7 @@ function cleanName(n) { n = String(n || '').replace(/[<>]/g, '').trim().slice(0,
 function mkPlayer(ws, m, idx) { return { ws, name: cleanName(m.name), ch: m.ch === 1 ? 1 : 0, idx, in: { mx: 0, up: false, dn: false }, q: null, qT: 0 }; }
 function resetP(p) {
   Object.assign(p, {
-    x: p.idx ? 560 : 240, y: FLOOR, vx: 0, vy: 0, f: p.idx ? -1 : 1, st: 'idle', at: 0, hp: MAXHP, lives: 3,
+    x: p.idx ? 480 : 280, y: FLOOR, vx: 0, vy: 0, f: p.idx ? -1 : 1, st: 'idle', at: 0, hp: MAXHP, lives: 3,
     meter: 0, cdD: 0, cdU: 0, inv: 0, stun: 0, bs: 0, hit: false, uh: 0, tp: false, ublk: false, q: null, qT: 0,
     combo: 0, guard: GUARD, gT: 9
   });
@@ -163,7 +164,7 @@ function stepProj(room, dt) {
   const a = room.players[w.own], o = room.players[1 - w.own];
   if (!w.eng) {
     w.x += w.f * W_SPEED * dt;
-    if (w.x < -40 || w.x > 840) { room.proj = null; return; }
+    if (w.x < LEFT - 30 || w.x > RIGHT + 30) { room.proj = null; return; }
     if (Math.abs(o.x - w.x) < 26 && o.y > FLOOR - 48 && canBeHit(o)) {
       w.eng = true; w.blk = o.st === 'block' && grounded(o); w.ht = 0; w.hits = 0; o.combo = 0; o.q = null;
       room.ev.push({ k: 'we', i: o.idx });

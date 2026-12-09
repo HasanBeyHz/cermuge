@@ -119,7 +119,7 @@ input{font:bold 17px "Courier New",monospace;padding:8px;width:180px;text-align:
 <script>
 'use strict';
 const $=id=>document.getElementById(id);
-const W=800,H=400,FLOOR=372,SPEED=190,INTERP=100,P=3;
+const W=800,H=400,FLOOR=372,SPEED=190,INTERP=100,P=3,LEFT=150,RIGHT=610;
 const CTRL=new Set(['idle','walk','jump','block']);
 const ULTI_NAME=['ÇERMİK FIRTINASI','KAPLICA DALGASI'];
 const CHAR_NAME=['KARTAL','PARS'];
@@ -311,6 +311,14 @@ function drawPig(p,t){const Q=2;ctx.save();ctx.translate(Math.round(p.x),Math.ro
   if(p.st==='sit'){const pk=Math.sin(t*2+p.hx)>.85?1:0;R(-3,-3,5,3,'#8a8f99');R(-4,-2,1,1,'#5c606a');R(1,-5+pk,2,2,'#6c7280');R(1,-3,1,1,'#5aa37a');R(3,-4+pk,1,1,'#e8a33c');R(-1,0,1,1,'#d55555');R(1,0,1,1,'#d55555');}
   else{const fl=Math.sin(t*25+p.hx)>0;R(-3,-2,6,2,'#8a8f99');R(3,-3,2,2,'#6c7280');R(5,-2,1,1,'#e8a33c');R(-4,-2,1,1,'#5c606a');if(fl)R(-2,-5,3,3,'#a3a8b2');else R(-2,0,3,2,'#a3a8b2');}
   ctx.restore();}
+
+// Dövüş alanı sınırı: dışarısı hafif karartılır, iki uçta duba + kırmızı-beyaz şerit
+function drawCone(x,yb){const R=(a,b,w,h,c)=>{ctx.fillStyle=c;ctx.fillRect(x+a,yb+b,w,h);};
+  R(-7,-3,14,3,'#2b2b2b');R(-5,-7,10,4,'#ff6a00');R(-4,-11,8,4,'#ffffff');R(-3,-15,6,4,'#ff6a00');R(-2,-19,4,4,'#ffffff');R(-1,-22,2,3,'#ff6a00');R(-5,-7,2,4,'#ff9a4d');}
+function drawBounds(){const BL=LEFT-24,BR=RIGHT+24;
+  ctx.fillStyle='rgba(0,0,0,.22)';ctx.fillRect(-200,323,BL+200,77);ctx.fillRect(BR,323,1000-BR,77);
+  for(const x of [BL,BR]){for(let y=318;y<380;y+=6){ctx.fillStyle=((y/6)|0)%2?'#ffffff':'#e30a17';ctx.fillRect(x-1,y,3,6);}
+    drawCone(x,336);drawCone(x,399);}}
 
 /* =================== DÖVÜŞÇÜ (piksel iskelet) =================== */
 const SKIN=[{s:'#f2c7a0',d:'#d6a27a'},{s:'#7a4a2a',d:'#5a3519'}];
@@ -553,7 +561,7 @@ function getPlayers(dt){
       if(ctrl&&!(inp.dn&&!air))pred.x+=inp.mx*SPEED*(air?.85:1)*dt;
       if(st==='dash'&&at<.28)pred.x+=s.f*640*dt;
       const err=s.x-pred.x;if(Math.abs(err)>70)pred.x=s.x;else pred.x+=err*Math.min(1,dt*(ctrl?9:12));
-      pred.x=clamp(pred.x,30,770);
+      pred.x=clamp(pred.x,LEFT,RIGHT);
       const ey=s.y-pred.y;if(Math.abs(ey)>90)pred.y=s.y;else pred.y+=ey*Math.min(1,dt*24);
       o={x:pred.x,y:pred.y,f:s.f,s:st,a:at,v:s.v};}
     else{const rt=now-INTERP;let a=null,b=null;
@@ -605,7 +613,7 @@ function frame(ts){
   updCats(dt);updPigs(dt);
   const L=snaps[snaps.length-1];
   let PL=inGame&&L?getPlayers(dt):null;
-  if(!PL)PL=[{x:250,y:FLOOR,f:1,s:'idle',a:T,i:0,v:0,ch:selChar},{x:550,y:FLOOR,f:-1,s:'idle',a:T+.4,i:1,v:0,ch:1-selChar}];
+  if(!PL)PL=[{x:280,y:FLOOR,f:1,s:'idle',a:T,i:0,v:0,ch:selChar},{x:480,y:FLOOR,f:-1,s:'idle',a:T+.4,i:1,v:0,ch:1-selChar}];
   else for(const o of PL)o.ch=chars[o.i];
   // görüntü durumları: giriş pozu, kalkış, diz çökme, galibiyet
   for(const o of PL){
@@ -633,6 +641,7 @@ function frame(ts){
   for(const c of CATS)drawCat(c,T);
   const ex=Math.min(1,.35+cheer*.25);KIDS.forEach((k,i)=>drawKid(k,i,T,ex));
   drawBubbles(dt);
+  drawBounds();
   // ulti karartma
   if(ultiFx&&ultiFx.t<.55){const a=PL[ultiFx.i];ctx.fillStyle='rgba(10,0,30,'+(.65*(1-ultiFx.t/.55*.4))+')';ctx.fillRect(-200,0,1200,400);
     ctx.strokeStyle='rgba(255,230,120,.6)';ctx.lineWidth=2;for(let k=0;k<28;k++){const an=k/28*Math.PI*2+T*2,r0=40+((k*37+T*400)%60);ctx.beginPath();ctx.moveTo(a.x+Math.cos(an)*r0,a.y-45+Math.sin(an)*r0);ctx.lineTo(a.x+Math.cos(an)*(r0+260),a.y-45+Math.sin(an)*(r0+260));ctx.stroke();}}
