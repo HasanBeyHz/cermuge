@@ -17,13 +17,14 @@ const wss = new WebSocketServer({ server, maxPayload: 4096 });
 
 // ---------- OYUN SABİTLERİ ----------
 // LEFT/RIGHT: dövüş alanı sınırı (oyuncular kenardaki tuşların altına girmesin)
-const FLOOR = 372, LEFT = 150, RIGHT = 610, GRAV = 1500, SPEED = 190, JUMPV = 600, MAXHP = 100, ULTI_HITS = 10, GUARD = 50;
+const FLOOR = 372, LEFT = 150, RIGHT = 610, GRAV = 2000, SPEED = 245, JUMPV = 690, MAXHP = 100, ULTI_HITS = 10, GUARD = 50;
+const DASH_V = 760, FIN_T = 5;   // FIN_T: FINISH HIM için verilen süre (sn)
 const ATK = {
-  punch: { dur: .28, a0: .06, a1: .16, range: 52, dmg: 5,  kb: 150, stun: .30 },
-  kick:  { dur: .42, a0: .13, a1: .25, range: 64, dmg: 8,  kb: 230, stun: .38 },
-  akick: { dur: .90, a0: .05, a1: .90, range: 46, dmg: 7,  kb: 200, stun: .35 },
-  dash:  { dur: .40, a0: .04, a1: .30, range: 50, dmg: 12, kb: 340, stun: .45, cd: 10 },
-  upper: { dur: .55, a0: .12, a1: .27, range: 50, dmg: 14, kb: 140, stun: .50, launch: -680, cd: 12 }
+  punch: { dur: .22, a0: .05, a1: .13, range: 52, dmg: 6,  kb: 160, stun: .28 },
+  kick:  { dur: .34, a0: .10, a1: .20, range: 64, dmg: 9,  kb: 240, stun: .34 },
+  akick: { dur: .80, a0: .04, a1: .80, range: 46, dmg: 8,  kb: 210, stun: .32 },
+  dash:  { dur: .34, a0: .03, a1: .26, range: 50, dmg: 12, kb: 340, stun: .42, cd: 6 },
+  upper: { dur: .46, a0: .10, a1: .22, range: 50, dmg: 14, kb: 140, stun: .45, launch: -760, cd: 8 }
 };
 // Kartal ultisi: Çermik Fırtınası (ışınlanma + kombo)
 const U_SMALL = { dmg: 4, kb: 20, stun: .5, ulti: 1, hs: .035 };
@@ -55,8 +56,8 @@ const clampX = x => Math.max(LEFT, Math.min(RIGHT, x));
 
 function startMatch(room) {
   room.players.forEach(resetP);
-  room.phase = 'count'; room.cd = 4; room.winner = -1; room.endAt = 0; room.rematch = [false, false];
-  room.ev = []; room.hs = 0; room.slow = 0; room.proj = null;
+  room.phase = 'count'; room.cd = 3.6; room.winner = -1; room.endAt = 0; room.rematch = [false, false];
+  room.ev = []; room.hs = 0; room.slow = 0; room.proj = null; room.finish = null;
 }
 function sendStart(room) {
   const names = room.players.map(p => p.name), chars = room.players.map(p => p.ch);
@@ -70,6 +71,8 @@ function tryHit(room, a, o, A) {
   if (dx > -12 && dx < A.range && Math.abs(o.y - a.y) < 66 && canBeHit(o)) { a.hit = true; hit(room, a, o, A, false); }
 }
 function hit(room, a, o, A, forceBlk) {
+  // FINISH HIM aşamasında: sersemlemiş rakibe sıradan vuruş = düz K.O. (bitirici yerine)
+  if (room.finish) { if (!room.finish.done && o.st === 'dizzy' && a.idx === room.finish.w) plainFinish(room, a, o); return; }
   const blk = A.ulti ? forceBlk : (o.st === 'block' && grounded(o));
   let dmg;
   if (blk) dmg = Math.ceil(A.dmg / 2);                       // blok = yarı hasar
@@ -108,10 +111,52 @@ function hit(room, a, o, A, forceBlk) {
   else { setSt(o, 'hurt'); o.stun = A.stun; o.vx = a.f * A.kb; }
 }
 function ko(room, a, o) {
-  o.lives--; setSt(o, 'ko'); o.vy = -380; o.vx = a.f * 260; o.inv = 99; o.q = null; o.combo = 0;
+  o.lives--; o.q = null; o.combo = 0; room.proj = null;
+  if (o.lives <= 0 && room.winner < 0) {                       // son can: FINISH HIM!
+    room.winner = a.idx; room.finish = { w: a.idx, t: FIN_T, done: false };
+    setSt(o, 'dizzy'); o.vx = 0; if (o.vy < 0) o.vy = 0; o.inv = 0; o.stun = 0; o.bs = 0;
+    a.q = null; room.slow = .6;
+    room.ev.push({ k: 'fh', i: o.idx });
+    return;
+  }
+  setSt(o, 'ko'); o.vy = -380; o.vx = a.f * 260; o.inv = 99;
   room.slow = .9;                                              // KO yavaş çekim
   room.ev.push({ k: 'ko', i: o.idx, l: o.lives });
-  if (o.lives <= 0 && room.winner < 0) { room.winner = a.idx; room.endAt = Date.now() + 2600; }
+}
+function plainFinish(room, a, o) {
+  room.finish.done = true; room.finish.fat = false;
+  setSt(o, 'ko'); o.vy = -420; o.vx = a.f * 300; o.inv = 99;
+  room.slow = .9; room.hs = .12;
+  room.ev.push({ k: 'ko', i: o.idx, l: 0 });
+  room.endAt = Date.now() + 2600;
+}
+// Bitirici hareketler (karaktere özel). Yeni karakterde buraya bir giriş eklemek yeterli.
+const FATAL = [
+  // 0 KARTAL — Kartal Pençesi: ışınlan, 8 vuruşluk seri, gökyüzüne yollayan dev aparkat
+  (room, p, o, T) => {
+    if (T >= .45 && !p.tp) {
+      p.tp = true;
+      const side = p.x <= o.x ? 1 : -1; let nx = o.x - side * 40;
+      if (nx < LEFT || nx > RIGHT) nx = o.x + side * 40;
+      p.x = clampX(nx); p.f = o.x >= p.x ? 1 : -1;
+      room.ev.push({ k: 'tp', i: p.idx });
+    }
+    while (p.uh < 8 && T >= .55 + p.uh * .11) {
+      p.uh++; room.ev.push({ k: 'fs', x: Math.round(o.x - p.f * 6), y: Math.round(o.y - 40 - (p.uh % 3) * 8), i: o.idx });
+    }
+    if (p.uh === 8 && T >= 1.45) { p.uh++; launchVictim(room, p, o, 0); }
+  },
+  // 1 PARS — Kaynar Geyzer: yere vurur, rakibin altından kaynar su fışkırır
+  (room, p, o, T) => {
+    if (T >= .6 && !p.tp) { p.tp = true; room.ev.push({ k: 'gr', x: Math.round(o.x) }); }
+    if (p.uh === 0 && T >= 1.35) { p.uh = 1; launchVictim(room, p, o, 1); }
+  }
+];
+function launchVictim(room, p, o, c) {
+  setSt(o, 'fly'); o.vy = -1500; o.vx = 0;
+  room.hs = .15; room.finish.fat = true;
+  room.ev.push({ k: 'fb', i: p.idx, x: Math.round(o.x), c });
+  room.endAt = Date.now() + 3400;
 }
 
 // ---------- AKSİYONLAR ----------
@@ -120,11 +165,19 @@ function startAction(room, p, o, a) {
   if (a === 'punch') { setSt(p, 'punch'); if (g) p.vx = 0; room.ev.push({ k: 'sw', i: p.idx }); }
   else if (a === 'kick') {
     if (g) { setSt(p, 'kick'); p.vx = 0; }
-    else { setSt(p, 'akick'); p.vx = p.f * 300; p.vy = Math.max(p.vy, 420); }   // havada: dalış tekmesi
+    else { setSt(p, 'akick'); p.vx = p.f * 360; p.vy = Math.max(p.vy, 480); }   // havada: dalış tekmesi
     room.ev.push({ k: 'sw', i: p.idx });
   }
   else if (a === 'dash') { if (p.cdD > 0) return; p.cdD = ATK.dash.cd; setSt(p, 'dash'); room.ev.push({ k: 'da', i: p.idx }); }
   else if (a === 'upper') { if (p.cdU > 0) return; p.cdU = ATK.upper.cd; setSt(p, 'upper'); if (g) p.vx = 0; room.ev.push({ k: 'up', i: p.idx }); }
+  else if (a === 'ulti' && room.finish) {                     // FINISH HIM'de ulti tuşu = bitirici
+    const F = room.finish;
+    if (F.done || F.w !== p.idx || !g) return;
+    F.done = true; room.proj = null;
+    setSt(p, 'fatal'); p.vx = 0; p.uh = 0; p.tp = false; p.f = o.x >= p.x ? 1 : -1;
+    setSt(o, 'fvic'); o.vx = 0;
+    room.ev.push({ k: 'fa', i: p.idx, c: p.ch });
+  }
   else if (a === 'ulti') {
     if (p.meter < ULTI_HITS) return;
     if (p.ch === 1) {
@@ -141,7 +194,7 @@ function startAction(room, p, o, a) {
 }
 function ulti(room, p, o) {
   const T = p.at;
-  if (o.st === 'ko') { setSt(p, 'idle'); p.inv = .3; return; }
+  if (o.st === 'ko' || room.finish) { setSt(p, 'idle'); p.inv = .3; return; }
   if (T < U_FINAL_T && o.st !== 'launch') {
     if (p.ublk) { o.st = 'block'; o.bs = Math.max(o.bs, .3); } else { o.st = 'hurt'; o.stun = Math.max(o.stun, .4); }
     o.vx = 0;
@@ -155,7 +208,7 @@ function ulti(room, p, o) {
     p.x = clampX(nx); p.f = o.x >= p.x ? 1 : -1;
     room.ev.push({ k: 'tp', i: p.idx });
   }
-  while (p.uh < U_TIMES.length && T >= U_TIMES[p.uh]) { p.uh++; hit(room, p, o, U_SMALL, p.ublk); if (o.st === 'ko') return; }
+  while (p.uh < U_TIMES.length && T >= U_TIMES[p.uh]) { p.uh++; hit(room, p, o, U_SMALL, p.ublk); if (o.hp <= 0 || room.finish) return; }
   if (p.uh === U_TIMES.length && T >= U_FINAL_T) { p.uh++; hit(room, p, o, U_FINAL, p.ublk); }
   if (T >= U_DUR) { setSt(p, 'idle'); p.inv = 0; }
 }
@@ -171,7 +224,7 @@ function stepProj(room, dt) {
     }
     return;
   }
-  if (o.st === 'ko') { room.proj = null; return; }
+  if (o.st === 'ko' || room.finish) { room.proj = null; return; }
   w.x = o.x;
   if (w.blk) { o.st = 'block'; o.bs = Math.max(o.bs, .3); o.vx = 0; }
   else if (o.st !== 'launch') { o.st = 'hurt'; o.stun = Math.max(o.stun, .4); o.vx = 0; }
@@ -180,6 +233,7 @@ function stepProj(room, dt) {
     w.hits++; w.ht = .09;
     if (w.hits < 6) hit(room, a, o, W_SMALL, w.blk);
     else { hit(room, a, o, W_FINAL, w.blk); room.proj = null; }
+    if (room.finish) room.proj = null;
   }
 }
 
@@ -187,9 +241,19 @@ function stepProj(room, dt) {
 // k: 0 (Sv.1) .. 1 (Sv.20). Seviye arttıkça: daha hızlı tepki, daha çok blok, daha isabetli saldırı, daha az hata.
 function botThink(room, p, o, dt) {
   const B = p.bot, k = B.k, R = Math.random;
-  if (room.phase !== 'fight' || room.winner >= 0) { p.in = { mx: 0, up: false, dn: false }; return; }
+  const F = room.finish, myFin = F && !F.done && F.w === p.idx;
+  if (room.phase !== 'fight' || (room.winner >= 0 && !myFin)) { p.in = { mx: 0, up: false, dn: false }; return; }
   B.tt -= dt; if (B.tt > 0) return;
   B.tt = B.think * (0.7 + R() * 0.6);
+  if (myFin) {                                                               // bot da bitirici yapar
+    const fx = o.x - p.x;
+    p.in = { mx: Math.abs(fx) > 55 ? Math.sign(fx) : 0, up: false, dn: false };
+    if (F.t < FIN_T - 1.2) {
+      if (R() < .3 + .65 * k) { p.q = 'ulti'; p.qT = .25; }
+      else if (Math.abs(fx) < 55) { p.q = 'punch'; p.qT = .25; }
+    }
+    return;
+  }
   const dx = o.x - p.x, d = Math.abs(dx), dir = dx >= 0 ? 1 : -1, g = grounded(p);
   const oAtk = ['punch', 'kick', 'akick', 'dash', 'upper'].includes(o.st) && o.at < .22;
   const A = ATK[o.st];
@@ -224,7 +288,8 @@ function botThink(room, p, o, dt) {
 
 // ---------- GÜNCELLEME ----------
 function update(room, p, o, dt) {
-  const fight = room.phase === 'fight' && room.winner < 0;
+  const F = room.finish;
+  const fight = room.phase === 'fight' && (room.winner < 0 || (F && !F.done && F.w === p.idx));
   p.at += dt;
   if (p.inv > 0) p.inv -= dt;
   if (p.cdD > 0) p.cdD = Math.max(0, p.cdD - dt);
@@ -249,7 +314,7 @@ function update(room, p, o, dt) {
       else if (p.at >= A.dur) setSt(p, 'jump');
       break;
     case 'dash':
-      if (p.at < .28) p.vx = p.hit ? p.f * 80 : p.f * 640; else p.vx *= Math.max(0, 1 - dt * 10);
+      if (p.at < .24) p.vx = p.hit ? p.f * 80 : p.f * DASH_V; else p.vx *= Math.max(0, 1 - dt * 12);
       if (!p.hit && p.at >= A.a0 && p.at <= A.a1) tryHit(room, p, o, A);
       if (p.at >= A.dur) setSt(p, g ? 'idle' : 'jump');
       break;
@@ -272,11 +337,18 @@ function update(room, p, o, dt) {
       break;
     case 'down':
       p.vx *= Math.max(0, 1 - dt * 8);
-      if (p.at >= .8) { setSt(p, 'idle'); p.inv = Math.max(p.inv, .35); }
+      if (p.at >= .6) { setSt(p, 'idle'); p.inv = Math.max(p.inv, .35); }
       break;
     case 'ko':
       if (g) p.vx *= Math.max(0, 1 - dt * 5);
-      if (p.at >= 1.8 && p.lives > 0) { p.hp = MAXHP; p.guard = GUARD; setSt(p, 'idle'); p.inv = 1.5; room.ev.push({ k: 're', i: p.idx }); }
+      if (p.at >= 1.3 && p.lives > 0) { p.hp = MAXHP; p.guard = GUARD; setSt(p, 'idle'); p.inv = 1.2; room.ev.push({ k: 're', i: p.idx }); }
+      break;
+    case 'dizzy': p.vx *= Math.max(0, 1 - dt * 8); break;     // sersem, bitirici bekliyor
+    case 'fvic': p.vx = 0; break;                              // bitiricide kilitli
+    case 'fly': break;                                         // gökyüzüne uçuyor
+    case 'fatal':
+      p.vx = 0; FATAL[p.ch](room, p, o, p.at);
+      if (p.at >= 2.2) setSt(p, 'idle');
       break;
   }
   if (CTRL.has(p.st)) {
@@ -296,6 +368,7 @@ function update(room, p, o, dt) {
     }
   }
   // fizik
+  if (p.st === 'fly') { p.y += p.vy * dt; return; }            // yerçekimsiz, ekrandan çıkar
   if (!grounded(p) || p.vy < 0) {
     p.vy += GRAV * dt; p.y += p.vy * dt;
     if (p.y >= FLOOR) { p.y = FLOOR; p.vy = 0; }
@@ -303,7 +376,7 @@ function update(room, p, o, dt) {
   p.x = clampX(p.x + p.vx * dt);
 }
 function separate(a, b) {
-  const skip = s => s === 'ko' || s === 'down';
+  const skip = s => s === 'ko' || s === 'down' || s === 'fly';
   if (skip(a.st) || skip(b.st) || Math.abs(a.y - b.y) > 70) return;
   const dx = b.x - a.x, ov = 34 - Math.abs(dx);
   if (ov <= 0) return;
@@ -317,10 +390,20 @@ function separate(a, b) {
 function step(room, dt, now, tick) {
   if (room.phase === 'fight' && room.endAt && now >= room.endAt) {
     room.phase = 'over'; room.score[room.winner]++;
-    for (const p of room.players) send(p.ws, { t: 'over', w: room.winner, sc: room.score });
+    const fat = !!(room.finish && room.finish.fat);
+    for (const p of room.players) send(p.ws, { t: 'over', w: room.winner, sc: room.score, fat });
   }
   if (room.hs > 0) { room.hs -= dt; return; }                 // vuruş donması: simülasyon kısa süre durur
   if (room.slow > 0) { room.slow -= dt; dt *= .3; }
+  const F = room.finish;
+  if (F && !F.done) {                                          // FINISH HIM süresi doldu: rakip yığılır
+    F.t -= dt;
+    if (F.t <= 0) {
+      F.done = true; F.fat = false; const o = room.players[1 - F.w];
+      setSt(o, 'ko'); o.vy = -200; o.vx = 0; o.inv = 99;
+      room.ev.push({ k: 'ko', i: o.idx, l: 0 }); room.endAt = now + 2600;
+    }
+  }
   if (room.phase === 'count') { room.cd -= dt; if (room.cd <= 0) { room.cd = 0; room.phase = 'fight'; room.ev.push({ k: 'go' }); } }
   for (const p of room.players) if (p.bot) botThink(room, p, room.players[1 - p.idx], dt);
   const [a, b] = room.players;
@@ -333,6 +416,8 @@ function broadcast(room) {
   const msg = JSON.stringify({
     t: 's', ph: room.phase, cd: Math.ceil(room.cd), ev: room.ev,
     pj: w ? { x: Math.round(w.x), f: w.f, e: w.eng ? 1 : 0 } : 0,
+    fn: room.finish && !room.finish.done ? { w: room.finish.w, t: Math.ceil(room.finish.t) } : 0,
+    sl: room.hs > 0 ? 0 : room.slow > 0 ? .3 : 1,
     p: room.players.map(p => ({
       x: Math.round(p.x * 10) / 10, y: Math.round(p.y * 10) / 10, f: p.f, s: p.st, a: Math.round(p.at * 100) / 100,
       h: p.hp, l: p.lives, m: p.meter, d: Math.round(p.cdD * 10) / 10, u: Math.round(p.cdU * 10) / 10,
